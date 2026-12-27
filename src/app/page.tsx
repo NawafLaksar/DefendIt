@@ -1,314 +1,471 @@
 "use client";
-
 import { useState } from "react";
-
 import {
-  FolderGit2,
-  Star,
-  GitFork,
-  Code,
-  Loader2,
-  FolderOpen,
+  ArrowRight,
+  Braces,
+  ChevronRight,
+  GitBranch,
+  Layers,
+  Sun,
+  Moon,
+  Terminal,
+  ArrowLeft,
+  FileCode2,
 } from "lucide-react";
-
-import type { Project } from "@/types/project";
-import type { RepositoryTree } from "@/types/repository";
-
 import FileExplorer from "@/components/architecture/FileExplorer";
+import type { Project } from "@/types/project";
+import type { RepositoryTree, RepositoryFile } from "@/types/repository";
+import {
+  supported,
+  dependencies,
+  affected,
+  limit,
+  type ModuleInfo,
+} from "@/lib/defense";
+import Practice from "@/components/Practice";
+import Account from "@/components/Account";
 
+async function post(url: string, body: unknown) {
+  const res = await fetch("/api/" + url, {
+    method: "POST",
+    body: JSON.stringify(body),
+    headers: { "Content-Type": "application/json" },
+    signal: AbortSignal.timeout(22000),
+  });
+  const result = await res.json();
+  if (!res.ok) throw Error(result.error || "Request failed");
+  return result;
+}
+type Lab = {
+  project: Project | null;
+  tree: RepositoryTree;
+  modules: ModuleInfo[];
+};
+const rank = (path: string) =>
+  (/test|spec|config|\.stories\./i.test(path) ? 10 : 0) +
+  (/^(src\/)?(app\/)?(page|index|main|app)\./i.test(path) ? 0 : 1);
+function loadFile(project: Project, file: RepositoryFile): Promise<ModuleInfo> {
+  return post("source", {
+    owner: project.owner,
+    repo: project.name,
+    path: file.path,
+    sha: file.sha,
+  }).then((r) => r.module);
+}
 export default function Home() {
-  const [repoUrl, setRepoUrl] = useState("");
-
-  const [project, setProject] =
-    useState<Project | null>(null);
-
-  const [tree, setTree] =
-    useState<RepositoryTree | null>(null);
-
-  const [loading, setLoading] = useState(false);
-
-  const [treeLoading, setTreeLoading] =
-    useState(false);
-
-  const [error, setError] = useState("");
-
-  const [treeError, setTreeError] = useState("");
-
-  async function handleAnalyze() {
-    if (!repoUrl.trim()) {
-      setError("Please enter a GitHub repository URL.");
-      return;
-    }
-
-    setLoading(true);
-    setError("");
-    setTreeError("");
-    setProject(null);
-    setTree(null);
-
+  const [light, theme] = useState(false);
+  const [url, edit] = useState("");
+  const [busy, wait] = useState("");
+  const [error, warn] = useState("");
+  const [lab, open] = useState<Lab | null>(null);
+  const [user, identify] = useState("guest");
+  async function start(demo: boolean) {
+    warn("");
+    wait("Loading project…");
     try {
-      const response = await fetch("/api/projects", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          repoUrl: repoUrl.trim(),
-        }),
-      });
-
-      const data = await response.json();
-
-      if (!response.ok) {
-        throw new Error(
-          data.error || "Repository analysis failed."
-        );
-      }
-
-      setProject(data.project);
-
-    } catch (error) {
-      setError(
-        error instanceof Error
-          ? error.message
-          : "Something went wrong."
-      );
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  async function handleExplore() {
-    if (!project) return;
-
-    setTreeLoading(true);
-    setTreeError("");
-
-    try {
-      const response = await fetch("/api/tree", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
+      if (demo) {
+        const { modules }: { modules: ModuleInfo[] } = await post("source", {
+          sample: true,
+        });
+        open({
+          project: null,
+          modules,
+          tree: {
+            files: modules.map((m) => ({
+              path: m.path,
+              sha: m.path,
+              type: "blob",
+              size: m.text.length,
+            })),
+            totalFiles: modules.length,
+            totalFolders: 0,
+            truncated: false,
+            treeSha: "sample",
+          },
+        });
+      } else {
+        const { project }: { project: Project } = await post("projects", {
+          repoUrl: url,
+        });
+        const { tree }: { tree: RepositoryTree } = await post("tree", {
           owner: project.owner,
           repo: project.name,
           branch: project.defaultBranch,
-        }),
-      });
-
-      const data = await response.json();
-
-      if (!response.ok) {
-        throw new Error(
-          data.error || "Failed to load repository files."
+        });
+        const candidates = tree.files
+          .filter(
+            (f) =>
+              f.type === "blob" &&
+              supported(f.path) &&
+              f.size !== 0 &&
+              (f.size ?? 0) <= limit,
+          )
+          .sort((a, b) => rank(a.path) - rank(b.path));
+        if (!candidates.length)
+          throw Error(
+            "No supported JS or TS source files under 96 KB. Try another project.",
+          );
+        const modules: ModuleInfo[] = [];
+        let reason = "";
+        for (let i = 0; i < Math.min(8, candidates.length); i += 4) {
+          wait(
+            "Mapping source files · " +
+              (i + 1) +
+              "–" +
+              Math.min(i + 4, candidates.length) +
+              " of " +
+              Math.min(candidates.length, 8),
+          );
+          const group = await Promise.allSettled(
+            candidates.slice(i, i + 4).map((f) => loadFile(project, f)),
+          );
+          for (const item of group)
+            if (item.status === "fulfilled") modules.push(item.value);
+            else reason = item.reason.message;
+        }
+        if (!modules.length)
+          throw Error(reason || "No source files available.");
+        modules.sort(
+          (a, b) => Number(!a.facts.length) - Number(!b.facts.length),
         );
+        open({ project, tree, modules });
       }
-
-      setTree(data.tree);
-
-    } catch (error) {
-      setTreeError(
-        error instanceof Error
-          ? error.message
-          : "Unable to load files."
-      );
+    } catch (e) {
+      warn(e instanceof Error ? e.message : "Could not open project.");
     } finally {
-      setTreeLoading(false);
+      wait("");
     }
   }
-
   return (
-    <main className="min-h-screen bg-gray-950 text-white flex flex-col items-center justify-center px-6 py-16">
-
-      <div className="w-full max-w-3xl">
-
-        <h1 className="text-6xl font-bold text-center text-purple-400">
-          DefendIt
-        </h1>
-
-        <p className="text-center text-gray-400 mt-4 text-xl">
-          You built it. But can you defend it?
-        </p>
-
-        <div className="flex flex-col sm:flex-row gap-3 mt-10">
-
-          <input
-            type="url"
-            placeholder="Enter your GitHub repository URL"
-            aria-label="GitHub repository URL"
-            value={repoUrl}
-            disabled={loading || treeLoading}
-            onChange={(e) => {
-              setRepoUrl(e.target.value);
-              setProject(null);
-              setTree(null);
-              setError("");
-              setTreeError("");
-            }}
-            onKeyDown={(e) => {
-              if (
-                e.key === "Enter" &&
-                !loading &&
-                !treeLoading
-              ) {
-                handleAnalyze();
-              }
-            }}
-            className="flex-1 min-w-0 bg-gray-900 border border-gray-700 rounded-xl p-4 outline-none focus:border-purple-500"
-          />
-
-          <button
-            onClick={handleAnalyze}
-            disabled={loading || treeLoading}
-            className="flex items-center justify-center gap-2 bg-purple-600 hover:bg-purple-700 disabled:opacity-50 px-6 py-4 rounded-xl cursor-pointer transition-colors"
-          >
-            {loading ? (
-              <>
-                <Loader2
-                  size={20}
-                  className="animate-spin"
-                />
-                Analyzing...
-              </>
-            ) : (
-              <>
-                <FolderGit2 size={20} />
-                Analyze Repository
-              </>
-            )}
-          </button>
-
+    <div className={light ? "shell light" : "shell"}>
+      <header>
+        <div className="wrap row between">
+          <div className="brand row">
+            <Terminal size={24} />
+            DefendIt
+          </div>
+          <div className="row">
+            <Account identify={identify} />
+            <button
+              className="icon"
+              aria-label="Toggle theme"
+              onClick={() => theme(!light)}
+            >
+              {light ? <Moon /> : <Sun />}
+            </button>
+          </div>
         </div>
-
-        {error && (
-          <p
-            role="alert"
-            className="text-red-400 mt-5 text-center"
-          >
-            {error}
-          </p>
-        )}
-
-        {project && (
-          <section className="mt-10 bg-gray-900 border border-gray-800 rounded-2xl p-7">
-
-            <p className="text-green-400 text-sm mb-4">
-              ● Repository connected successfully
-            </p>
-
-            <h2 className="text-2xl font-bold break-all">
-              {project.owner}/{project.name}
-            </h2>
-
-            <p className="text-gray-400 mt-3">
-              {project.description ||
-                "No description available."}
-            </p>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mt-6">
-
-              <div className="bg-gray-800 p-4 rounded-xl">
-                <Code className="text-blue-400 mb-2" />
-
-                <p className="text-gray-400 text-sm">
-                  Language
+      </header>
+      <main className="wrap">
+        {lab ? (
+          <Workspace lab={lab} user={user} leave={() => open(null)} />
+        ) : (
+          <>
+            <div className="landing">
+              <div>
+                <div className="eyebrow">
+                  <i /> PROJECT DEFENSE LAB
+                </div>
+                <h1>
+                  You built it.
+                  <br />
+                  Can you <em>defend it?</em>
+                </h1>
+                <p className="intro">
+                  Trace your code, defend a decision and fix a broken line.
+                  Practice with your own GitHub project or try a sample.
                 </p>
-
-                <p className="font-semibold">
-                  {project.language || "Unknown"}
-                </p>
-              </div>
-
-              <div className="bg-gray-800 p-4 rounded-xl">
-                <Star className="text-yellow-400 mb-2" />
-
-                <p className="text-gray-400 text-sm">
-                  Stars
-                </p>
-
-                <p className="font-semibold">
-                  {project.stars.toLocaleString()}
-                </p>
-              </div>
-
-              <div className="bg-gray-800 p-4 rounded-xl">
-                <GitFork className="text-purple-400 mb-2" />
-
-                <p className="text-gray-400 text-sm">
-                  Forks
-                </p>
-
-                <p className="font-semibold">
-                  {project.forks.toLocaleString()}
-                </p>
-              </div>
-
-            </div>
-
-            <div className="mt-6 text-gray-400 space-y-2">
-
-              <p>
-                Default Branch: {project.defaultBranch}
-              </p>
-
-              <p>
-                Repository Size:{" "}
-                {(project.size / 1024).toFixed(2)} MB
-              </p>
-
-            </div>
-
-            <div className="mt-6 flex flex-wrap items-center justify-between gap-4">
-
-              <a
-                href={project.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-purple-400 hover:underline"
-              >
-                View on GitHub ↗
-              </a>
-
-              <button
-                onClick={handleExplore}
-                disabled={treeLoading || tree !== null}
-                className="flex items-center justify-center gap-2 bg-purple-600 hover:bg-purple-700 px-5 py-3 rounded-xl cursor-pointer disabled:opacity-50"
-              >
-                {treeLoading ? (
-                  <>
-                    <Loader2
-                      className="animate-spin"
-                      size={18}
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    start(false);
+                  }}
+                >
+                  <label htmlFor="repo">Public GitHub repository</label>
+                  <div className="repo row">
+                    <GitBranch size={18} />
+                    <input
+                      id="repo"
+                      autoComplete="off"
+                      required
+                      placeholder="https://github.com/owner/project"
+                      value={url}
+                      onChange={(e) => edit(e.target.value)}
                     />
-                    Loading Files...
-                  </>
-                ) : (
-                  <>
-                    <FolderOpen size={18} />
-                    {tree ? "Files Loaded" : "Explore Files"}
-                  </>
-                )}
-              </button>
-
+                    <button className="primary" disabled={!!busy}>
+                      Analyze <ArrowRight size={17} />
+                    </button>
+                  </div>
+                </form>
+                <div className="row sub">
+                  <span>JavaScript & TypeScript</span>
+                  <button
+                    disabled={!!busy}
+                    onClick={() =>
+                      edit("https://github.com/NawafLaksar/DefendIt")
+                    }
+                  >
+                    Use DefendIt repo
+                  </button>
+                </div>
+                {error && <p role="alert">{error}</p>}
+                {busy && <p role="status">{busy}</p>}
+              </div>
+              <div className="preview panel">
+                <div className="row between">
+                  <span className="row">
+                    <Layers size={20} /> CourtConnect
+                  </span>
+                  <small>SAMPLE</small>
+                </div>
+                <div className="flow">
+                  <span>checkout.ts</span>↓<strong>booking.ts</strong>↓
+                  <div className="row">
+                    <span>pricing.ts</span>
+                    <span>reservations.ts</span>
+                  </div>
+                </div>
+                <div className="snippet">
+                  <code>if (isTaken(court, hour))</code>
+                  <br />
+                  <code> return &apos;Unavailable&apos;;</code>
+                </div>
+                <p>What happens if two players book the same court?</p>
+                <button
+                  disabled={!!busy}
+                  className="primary"
+                  onClick={() => start(true)}
+                >
+                  Try sample defense <ArrowRight size={18} />
+                </button>
+              </div>
             </div>
+            <div className="steps">
+              {[
+                "Map dependencies",
+                "Prove it with code",
+                "Review your gaps",
+              ].map((s, i) => (
+                <div key={s}>
+                  <small>0{i + 1}</small> {s}
+                </div>
+              ))}
+            </div>
+          </>
+        )}
+      </main>
+    </div>
+  );
+}
 
-            {treeError && (
-              <p
-                role="alert"
-                className="mt-4 text-red-400"
-              >
-                {treeError}
+function Workspace({
+  lab,
+  user,
+  leave,
+}: {
+  lab: Lab;
+  user: string;
+  leave: () => void;
+}) {
+  const [files, save] = useState(lab.modules);
+  const [path, select] = useState(files[0].path);
+  const [busy, wait] = useState("");
+  const [error, warn] = useState("");
+  const [practice, train] = useState(false);
+  const [simulate, toggle] = useState(false);
+  const { project, tree } = lab;
+  const file = files.find((f) => f.path === path)!;
+  const paths = new Set(
+    tree.files
+      .filter((f) => supported(f.path) && f.type === "blob")
+      .map((f) => f.path),
+  );
+  const graph = new Map(files.map((f) => [f.path, dependencies(f, paths)]));
+  const direct = files
+    .filter((f) => graph.get(f.path)?.includes(path))
+    .map((f) => f.path);
+  const impact = affected(path, graph);
+  const targets = graph.get(path)!;
+  async function choose(f: RepositoryFile) {
+    if (busy) return;
+    warn("");
+    if (!files.some((m) => m.path === f.path)) {
+      if (!project || !paths.has(f.path) || (f.size ?? 0) > limit)
+        return warn("Choose a JS or TS source file up to 96 KB.");
+      wait(f.path);
+      try {
+        const next = await loadFile(project, f);
+        save((prev) => [...prev, next]);
+      } catch (e) {
+        warn(e instanceof Error ? e.message : "Load failed");
+        return;
+      } finally {
+        wait("");
+      }
+    }
+    select(f.path);
+    toggle(false);
+  }
+  function nodes(list: string[]) {
+    return (
+      <div className="nodes">
+        {list.length ? (
+          list.map((p) => (
+            <button
+              key={p}
+              disabled={!!busy}
+              onClick={() => choose(tree.files.find((f) => f.path === p)!)}
+            >
+              {p}
+              <ChevronRight size={14} />
+            </button>
+          ))
+        ) : (
+          <small>None mapped</small>
+        )}
+      </div>
+    );
+  }
+  const name = project ? project.owner + "/" + project.name : "CourtConnect";
+  if (practice)
+    return (
+      <Practice
+        demo={!project}
+        file={file}
+        user={user}
+        name={name}
+        back={() => train(false)}
+      />
+    );
+  return (
+    <>
+      <div className="toolbar row between">
+        <button onClick={leave}>
+          <ArrowLeft /> Projects
+        </button>
+        <small>
+          {project?.defaultBranch ?? "Sample"} · {files.length} / {paths.size}{" "}
+          source files analyzed
+        </small>
+      </div>
+      <div className="row between title">
+        <div>
+          <h2>{name}</h2>
+          <p>
+            {project?.description ??
+              (project
+                ? "Public repository"
+                : "Court booking service · TypeScript")}
+          </p>
+          {project && (
+            <a href={project.url} target="_blank" rel="noreferrer">
+              {project.language} · {project.stars} stars · {project.forks} forks
+              ↗
+            </a>
+          )}
+        </div>
+        <button
+          className="primary"
+          disabled={!!busy || !file.facts.length}
+          onClick={() => {
+            train(true);
+            window.scrollTo(0, 0);
+          }}
+        >
+          Start defense <ArrowRight />
+        </button>
+      </div>
+      <div className="workspace">
+        <aside>
+          <FileExplorer
+            tree={tree}
+            selectedFile={tree.files.find((f) => f.path === path)}
+            onOpen={choose}
+          />
+          {error && <p role="alert">{error}</p>}
+          <div className="panel mt-4">
+            <h3>Languages</h3>
+            {Object.entries(
+              [...paths].reduce<Record<string, number>>((acc, p) => {
+                const lang = /\.([cm]?ts)x?$/i.test(p)
+                  ? "TypeScript"
+                  : "JavaScript";
+                acc[lang] = (acc[lang] ?? 0) + 1;
+                return acc;
+              }, {}),
+            ).map(([k, v]) => (
+              <div className="row between" key={k}>
+                {k}
+                <small>{v} files</small>
+              </div>
+            ))}
+            <p>
+              {tree.totalFiles} files · {tree.totalFolders} folders
+            </p>
+          </div>
+        </aside>
+        <div className="stack">
+          <div className="panel">
+            <div className="row between">
+              <h3 className="row">
+                <GitBranch /> Dependency map
+              </h3>
+              <button className="outline" onClick={() => toggle(!simulate)}>
+                {simulate ? "Restore file" : "What if I remove it?"}
+              </button>
+            </div>
+            <div className="map">
+              <div>
+                <small>Imported by</small>
+                {nodes(direct)}
+              </div>
+              <span>→</span>
+              <strong className={simulate ? "removed" : ""}>{path}</strong>
+              <span>→</span>
+              <div>
+                <small>Imports</small>
+                {nodes(targets)}
+              </div>
+            </div>
+            {simulate ? (
+              <div role="status">
+                Removing {path} could affect {impact.length} other mapped files
+                ({direct.length} direct). {impact.join(", ")}
+              </div>
+            ) : (
+              <p>
+                Open a node to trace its imports. Only analyzed files contribute
+                outgoing links. Unresolved aliases and dynamic paths may be
+                missing.
               </p>
             )}
-
-          </section>
-        )}
-
-        {tree && <FileExplorer tree={tree} />}
-
+          </div>
+          {busy && <p role="status">Reading {busy}…</p>}
+          <div className="panel">
+            <h3 className="row">
+              <FileCode2 />
+              {path}
+            </h3>
+            <p>
+              <Braces size={16} className="inline" />{" "}
+              {file.facts.filter((f) => f.kind === "function").length} functions
+              · {file.facts.filter((f) => f.kind === "guard").length} decisions
+              · {file.imports.length} imports
+            </p>
+            {!file.facts.length && (
+              <p>No practice targets here. Select another file.</p>
+            )}
+            <pre key={path}>
+              {file.text.split("\n").map((line, i) => (
+                <div key={i}>
+                  <b>{i + 1}</b>
+                  {line}
+                </div>
+              ))}
+            </pre>
+          </div>
+        </div>
       </div>
-
-    </main>
+    </>
   );
 }
