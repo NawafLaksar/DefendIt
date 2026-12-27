@@ -1,0 +1,2 @@
+DefendIt sync test
+If you see this file in VS Code, the update reached your local project.
